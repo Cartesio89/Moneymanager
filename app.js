@@ -1,7 +1,7 @@
 'use strict';
 /* MoneyManager v6 — offline-first (IndexedDB) + sync Supabase con login */
 
-const APP_VERSION = '6.3.0';
+const APP_VERSION = '6.4.0';
 const SUPABASE_URL = 'https://ymvuotafffjbdvhtqkjn.supabase.co';
 // Chiave "anon": pubblica per progetto; la sicurezza dei dati è garantita da login + RLS sul DB.
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InltdnVvdGFmZmZqYmR2aHRxa2puIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjE0OTE3NjQsImV4cCI6MjA3NzA2Nzc2NH0.wtbDlmmAXbdU58SOIuYsrapYpLXUhgs56m7OYH1ajHs';
@@ -250,7 +250,7 @@ const TABLES = [
     toCloud: (r, uid) => ({
       id: r.id, user_id: uid, account_id: r.accountId || null, category_id: r.categoryId || null, type: r.type,
       amount: Number(r.amount), description: r.description || '', date: r.date, hidden: !!r.hidden,
-      transfer_id: r.transferId || null, recurring_id: r.recurringId || null, ...metaToCloud(r)
+      transfer_id: r.transferId || null, recurring_id: r.recurringId || null, to_confirm: !!r.toConfirm, ...metaToCloud(r)
     }),
     fromCloud: (c) => {
       const m = metaFromCloud(c);
@@ -260,6 +260,7 @@ const TABLES = [
       };
       if (c.transfer_id) o.transferId = c.transfer_id;
       if (c.recurring_id) o.recurringId = c.recurring_id;
+      if (c.to_confirm) o.toConfirm = true;
       return o;
     }
   },
@@ -268,11 +269,11 @@ const TABLES = [
     toCloud: (r, uid) => ({
       id: r.id, user_id: uid, description: r.description || '', account_id: r.accountId || null, category_id: r.categoryId || null,
       type: r.type, amount: Number(r.amount), day_of_month: r.dayOfMonth, start_month: r.startMonth, end_month: r.endMonth || null,
-      active: r.active !== false, ...metaToCloud(r)
+      active: r.active !== false, to_confirm: !!r.toConfirm, ...metaToCloud(r)
     }),
     fromCloud: (c) => ({
       id: c.id, description: c.description || '', accountId: c.account_id, categoryId: c.category_id, type: c.type, amount: Number(c.amount),
-      dayOfMonth: c.day_of_month, startMonth: c.start_month, endMonth: c.end_month || null, active: c.active !== false, ...metaFromCloud(c)
+      dayOfMonth: c.day_of_month, startMonth: c.start_month, endMonth: c.end_month || null, active: c.active !== false, toConfirm: !!c.to_confirm, ...metaFromCloud(c)
     })
   }
 ];
@@ -421,7 +422,7 @@ async function generateRecurring() {
       existing.add(id);
       created.push({
         id, description: rule.description || '', accountId: rule.accountId, categoryId: rule.categoryId || null,
-        type: rule.type, amount: Number(rule.amount), date, hidden: false, recurringId: rule.id,
+        type: rule.type, amount: Number(rule.amount), date, hidden: false, recurringId: rule.id, toConfirm: !!rule.toConfirm,
         createdAt: now, updatedAt: now, updated_at: now, deleted: false, deleted_at: null
       });
     }
@@ -706,7 +707,12 @@ function viewHome() {
   const bal = accountBalances();
   const totalBal = [...bal.values()].reduce((a, b) => a + b, 0);
   const label = state.filterMonth !== null ? MONTHS_LONG[state.filterMonth] + ' ' + state.filterYear : 'Anno ' + state.filterYear;
+  const pending = state.transactions.filter((t) => t.toConfirm && !t.transferId);
+  const pendingHTML = pending.length ? `<button onclick="showPending()" id="pending-banner" class="w-full rounded-lg p-3 mb-3 text-left flex justify-between items-center" style="background:rgba(234,179,8,.16);border:1px solid rgba(234,179,8,.55)">
+      <div class="min-w-0"><div class="text-sm font-bold" style="color:#facc15">⚠️ ${pending.length} ${pending.length === 1 ? 'movimento da confermare' : 'movimenti da confermare'}</div>
+        <div class="text-xs text-gray-300 truncate">${esc(pending.slice(0, 3).map((t) => t.description || catName(t.categoryId)).join(', '))}</div></div><span class="text-gray-400">›</span></button>` : '';
   return `${filterBar()}
+    ${pendingHTML}
     ${state.accounts.length ? `<button onclick="setView('accounts')" class="w-full bg-gray-800 rounded-lg p-4 mb-3 text-left flex justify-between items-center">
       <div><div class="text-xs text-gray-400">Patrimonio oggi (somma saldi conti)</div><div class="text-2xl font-bold ${totalBal >= 0 ? 'text-gray-100' : 'text-red-400'}">${fmt(totalBal)}</div></div><span class="text-gray-500">›</span></button>` : ''}
     <div class="text-xs text-gray-400 mb-1 px-1">${esc(label)}</div>
@@ -756,11 +762,13 @@ function txRowHTML(it) {
       <button onclick="event.stopPropagation();openSheet('${t.id}')" class="px-2 py-1 text-gray-400 text-xl leading-none" aria-label="Azioni">⋯</button></div>`;
   }
   const c = state.catById.get(t.categoryId), cents = toCents(t.amount);
-  return `<div class="flex items-center gap-3 px-3 py-2.5" onclick="editTx('${t.id}')">
-    <div class="w-1.5 self-stretch rounded" style="background:${esc(c ? c.color : '#6b7280')}"></div>
+  const pend = !!t.toConfirm; // movimento automatico con importo variabile, in attesa di conferma
+  const amountHTML = `<div class="font-bold whitespace-nowrap ${t.type === 'income' ? 'text-green-400' : 'text-red-400'}">${t.type === 'income' ? '+' : '-'}${fmt(cents)}</div>`;
+  return `<div class="flex items-center gap-3 px-3 py-2.5" ${pend ? 'data-pending="1" style="background:rgba(234,179,8,.16)"' : ''} onclick="editTx('${t.id}')">
+    <div class="w-1.5 self-stretch rounded" style="background:${pend ? '#facc15' : esc(c ? c.color : '#6b7280')}"></div>
     <div class="flex-1 min-w-0"><div class="font-medium truncate">${esc(t.description || catName(t.categoryId))}${t.recurringId ? ' <span title="Ricorrente">🔁</span>' : ''}${t.hidden ? ' <span title="Nascosto">🙈</span>' : ''}</div>
-      <div class="text-xs text-gray-400 truncate">${esc(accName(t.accountId))} • ${esc(catName(t.categoryId))}</div></div>
-    <div class="font-bold whitespace-nowrap ${t.type === 'income' ? 'text-green-400' : 'text-red-400'}">${t.type === 'income' ? '+' : '-'}${fmt(cents)}</div>
+      <div class="text-xs text-gray-400 truncate">${esc(accName(t.accountId))} • ${esc(catName(t.categoryId))}${pend ? ' • <span style="color:#facc15;font-weight:700">da confermare</span>' : ''}</div></div>
+    ${pend ? `<div class="flex flex-col items-end gap-1">${amountHTML}<button onclick="event.stopPropagation();confirmTx('${t.id}')" class="text-xs font-bold px-2 py-1 rounded" style="background:#facc15;color:#111827">✓ Conferma</button></div>` : amountHTML}
     <button onclick="event.stopPropagation();openSheet('${t.id}')" class="px-2 py-1 text-gray-400 text-xl leading-none" aria-label="Azioni">⋯</button></div>`;
 }
 function groupedListHTML(items, emptyMsg) {
@@ -840,10 +848,10 @@ function viewCategories() {
 }
 function viewRecurring() {
   return `${backBtn('Ricorrenti')}
-    <p class="text-xs text-gray-400 mb-3">Le regole creano da sole il movimento ogni mese, nel giorno indicato (solo quando la data è arrivata). Cancellare un movimento generato non lo rigenera.</p>
+    <p class="text-xs text-gray-400 mb-3">Le regole creano da sole il movimento ogni mese, nel giorno indicato (solo quando la data è arrivata). Se l'importo può variare, spunta «Importo variabile»: il movimento nasce in giallo e resta da confermare. Puoi creare una regola anche dal form di un movimento con «Ripeti ogni mese». Cancellare un movimento generato non lo rigenera.</p>
     <button onclick="openRecurringModal()" class="w-full bg-blue-600 hover:bg-blue-700 rounded-lg p-3 font-bold mb-4">➕ Nuova ricorrenza</button>
     ${state.recurring.map((r) => `<div class="bg-gray-800 rounded-lg p-3 mb-2 ${r.active === false ? 'opacity-60' : ''}">
-      <div class="flex justify-between gap-2"><div class="min-w-0"><div class="font-bold truncate">${esc(r.description || catName(r.categoryId))}</div>
+      <div class="flex justify-between gap-2"><div class="min-w-0"><div class="font-bold truncate">${esc(r.description || catName(r.categoryId))}${r.toConfirm ? ' <span class="text-xs" style="color:#facc15">⚠️ variabile</span>' : ''}</div>
         <div class="text-xs text-gray-400">Ogni ${r.dayOfMonth} del mese • dal ${esc(r.startMonth)}${r.endMonth ? ' al ' + esc(r.endMonth) : ''}</div>
         <div class="text-xs text-gray-400 truncate">${esc(accName(r.accountId))} • ${esc(catName(r.categoryId))}</div></div>
         <div class="font-bold whitespace-nowrap ${r.type === 'income' ? 'text-green-400' : 'text-red-400'}">${r.type === 'income' ? '+' : '-'}${fmt(toCents(r.amount))}</div></div>
@@ -922,6 +930,12 @@ function openTxModal(editingTx = null, preset = null) {
     <label class="text-xs text-gray-400">Data</label>
     <input id="f-date" type="date" value="${esc(date)}" class="${inputCls} mb-3">
     <label id="row-hidden" class="flex items-center gap-2 mb-3 ${isTransfer ? 'hidden' : ''}"><input id="f-hidden" type="checkbox" ${hidden ? 'checked' : ''} class="w-4 h-4"><span class="text-sm">Nascondi dalle analisi</span></label>
+    ${editingTx && editingTx.toConfirm ? `<label id="row-confirmed" class="flex items-center gap-2 mb-3 rounded-lg p-3" style="background:rgba(234,179,8,.16)"><input id="f-confirmed" type="checkbox" checked class="w-4 h-4"><span class="text-sm">✓ Importo confermato (toglie il giallo)</span></label>` : ''}
+    <div id="row-repeat" class="${isTransfer ? 'hidden' : ''}">${editingTx && editingTx.recurringId
+      ? '<div class="text-xs text-gray-400 mb-3">🔁 Movimento automatico: la regola si gestisce in Altro → Ricorrenti</div>'
+      : `<label class="flex items-center gap-2 mb-2"><input id="f-repeat" type="checkbox" onchange="$('row-repeat-opt').classList.toggle('hidden',!this.checked)" class="w-4 h-4"><span class="text-sm">🔁 Ripeti ogni mese in automatico</span></label>
+        <div id="row-repeat-opt" class="hidden ml-6 mb-3"><label class="flex items-center gap-2"><input id="f-repeat-var" type="checkbox" class="w-4 h-4"><span class="text-xs text-gray-300">Importo variabile: evidenzia in giallo finché non lo confermo</span></label>
+          <div class="text-[11px] text-gray-500 mt-1">Parte dal mese successivo, nello stesso giorno del mese di questo movimento.</div></div>`}</div>
     <div id="form-err" class="hidden text-sm text-red-400 mb-3"></div>
     <div class="grid grid-cols-2 gap-2"><button type="button" onclick="closeModal()" class="bg-gray-700 hover:bg-gray-600 rounded-lg p-3">Annulla</button><button type="submit" class="bg-blue-600 hover:bg-blue-700 rounded-lg p-3 font-bold">Salva</button></div>
   </form>`, { dismissible: false });
@@ -937,6 +951,7 @@ function setTxType(t) {
   $('row-to').classList.toggle('hidden', !tr);
   $('row-cat').classList.toggle('hidden', tr);
   $('row-hidden').classList.toggle('hidden', tr);
+  $('row-repeat').classList.toggle('hidden', tr);
   $('lbl-acc').textContent = tr ? 'Da conto' : 'Conto';
   if (!tr) {
     const lc = state.prefs.lastCat[t];
@@ -952,7 +967,7 @@ async function saveTxForm() {
   if (!accId) { formErr('Scegli il conto'); return; }
   if (!DATE_RE.test(date)) { formErr('Data non valida'); return; }
   const amount = cents / 100, now = nowISO(), ed = state.editing;
-  const recs = [];
+  const recs = []; let repeated = false;
   if (type === 'transfer') {
     const toId = $('f-to').value;
     if (!toId || toId === accId) { formErr('Scegli due conti diversi'); return; }
@@ -966,14 +981,26 @@ async function saveTxForm() {
   } else {
     const catId = $('f-cat').value || null;
     const base = ed ? { ...ed } : { id: generateUUID(), createdAt: now, deleted: false, deleted_at: null };
-    recs.push(touch({ ...base, type, accountId: accId, categoryId: catId, amount, description: desc, date, hidden: $('f-hidden').checked }, now));
+    const rec = touch({ ...base, type, accountId: accId, categoryId: catId, amount, description: desc, date, hidden: $('f-hidden').checked }, now);
+    if (ed && ed.toConfirm) { const cf = $('f-confirmed'); rec.toConfirm = !(cf && cf.checked); } // salvare con la spunta = confermato
+    const rep = $('f-repeat');
+    if (rep && rep.checked) { // "Ripeti ogni mese": crea la regola; parte dal mese dopo (nessun recupero dei mesi passati)
+      const ruleId = generateUUID(), cur = currentMonthKey(), tm = date.slice(0, 7);
+      const rule = touch({
+        id: ruleId, description: desc, type, amount, accountId: accId, categoryId: catId, dayOfMonth: +date.slice(8, 10),
+        startMonth: nextMonthKey(tm > cur ? tm : cur), endMonth: null, active: true, toConfirm: !!$('f-repeat-var').checked,
+        createdAt: now, deleted: false, deleted_at: null
+      }, now);
+      await dbPut('recurring', rule); rec.recurringId = ruleId; repeated = true;
+    }
+    recs.push(rec);
     settingSet('last_cat_' + type, catId); state.prefs.lastCat[type] = catId;
   }
   settingSet('last_account', accId); state.prefs.lastAccount = accId;
   await dbPutMany('transactions', recs);
   closeModal();
   await afterMutation();
-  toast('Salvato ✓');
+  toast(repeated ? 'Salvato ✓ · si ripete ogni mese' : 'Salvato ✓');
 }
 function editTx(id) { const t = state.transactions.find((x) => x.id === id); if (t) openTxModal(t); }
 
@@ -983,11 +1010,24 @@ function openSheet(id) {
   const tr = !!t.transferId;
   const btn = (icon, label, js, cls = '') => `<button onclick="${js}" class="w-full text-left p-3.5 rounded-lg bg-gray-700 hover:bg-gray-600 mb-2 font-medium ${cls}">${icon} ${label}</button>`;
   showModal(`<div class="mb-3"><div class="font-bold truncate">${esc(t.description || (tr ? 'Giroconto' : catName(t.categoryId)))}</div><div class="text-sm text-gray-400">${esc(t.date)} • ${fmt(toCents(t.amount))}</div></div>
+    ${t.toConfirm ? btn('✅', 'Conferma importo', `closeModal();confirmTx('${id}')`) : ''}
     ${btn('✏️', 'Modifica', `closeModal();editTx('${id}')`)}
     ${tr ? '' : btn('📋', 'Duplica su altri mesi', `openDuplicate('${id}')`)}
     ${tr ? '' : btn('👁️', t.hidden ? 'Mostra nelle analisi' : 'Nascondi dalle analisi', `toggleHidden('${id}')`)}
     ${btn('🗑️', 'Elimina', `deleteTx('${id}')`, 'text-red-400')}
     <button onclick="closeModal()" class="w-full p-3 text-gray-400">Chiudi</button>`);
+}
+function showPending() { // porta all'elenco, sul mese del movimento da confermare più recente, senza filtri
+  const p = state.transactions.filter((t) => t.toConfirm && !t.transferId).sort((a, b) => b.date.localeCompare(a.date))[0]; if (!p) return;
+  state.filterYear = +p.date.slice(0, 4); state.filterMonth = +p.date.slice(5, 7) - 1;
+  state.filterAccount = []; state.filterMacroCategory = []; state.filterCategory = [];
+  setView('list');
+}
+async function confirmTx(id) {
+  const t = await dbGet('transactions', id); if (!t || !t.toConfirm) return;
+  await dbPut('transactions', touch({ ...t, toConfirm: false }));
+  await afterMutation();
+  toast('Confermato ✓');
 }
 async function toggleHidden(id) {
   const t = await dbGet('transactions', id); if (!t) return;
@@ -1050,7 +1090,7 @@ async function duplicateTransaction() {
   const recs = months.map((ym) => {
     const d = pad2(Math.min(day, daysInMonth(ym)));
     const { transferId, recurringId, ...rest } = tx;
-    return { ...rest, id: generateUUID(), date: ym + '-' + d, createdAt: now, updatedAt: now, updated_at: now, deleted: false, deleted_at: null };
+    return { ...rest, toConfirm: false, id: generateUUID(), date: ym + '-' + d, createdAt: now, updatedAt: now, updated_at: now, deleted: false, deleted_at: null };
   });
   await dbPutMany('transactions', recs);
   closeModal(); await afterMutation(); toast(recs.length + (recs.length === 1 ? ' movimento creato' : ' movimenti creati'));
@@ -1125,6 +1165,7 @@ function openRecurringModal(id = null) {
     <div class="grid grid-cols-3 gap-2 mb-3"><div><label class="text-xs text-gray-400">Giorno</label><input id="r-day" type="number" min="1" max="31" value="${r ? r.dayOfMonth : new Date().getDate()}" class="${inputCls}"></div>
       <div><label class="text-xs text-gray-400">Da</label><select id="r-start" class="${inputCls}">${startOpts.map((m) => `<option value="${m.value}" ${m.value === (r ? r.startMonth : cur) ? 'selected' : ''}>${m.label}</option>`).join('')}${r && !startOpts.some((m) => m.value === r.startMonth) ? `<option value="${esc(r.startMonth)}" selected>${esc(r.startMonth)}</option>` : ''}</select></div>
       <div><label class="text-xs text-gray-400">Fino a</label><select id="r-end" class="${inputCls}"><option value="">Nessuna fine</option>${endOpts.map((m) => `<option value="${m.value}" ${r && r.endMonth === m.value ? 'selected' : ''}>${m.label}</option>`).join('')}</select></div></div>
+    <label class="flex items-center gap-2 mb-2"><input id="r-confirm" type="checkbox" ${r && r.toConfirm ? 'checked' : ''} class="w-4 h-4"><span class="text-sm">Importo variabile: evidenzia in giallo finché non lo confermo</span></label>
     <p class="text-[11px] text-gray-500 mb-3">Se il giorno non esiste in un mese (es. 31 a febbraio) si usa l'ultimo giorno del mese.</p>
     <div id="form-err" class="hidden text-sm text-red-400 mb-3"></div>
     <div class="grid grid-cols-2 gap-2"><button type="button" onclick="closeModal()" class="bg-gray-700 rounded-lg p-3">Annulla</button><button type="submit" class="bg-blue-600 hover:bg-blue-700 rounded-lg p-3 font-bold">Salva</button></div></form>`, { dismissible: false, top: true });
@@ -1136,7 +1177,7 @@ async function saveRecurring() {
   if (!(day >= 1 && day <= 31)) { formErr('Giorno non valido (1-31)'); return; }
   if (end && end < start) { formErr('La fine non può precedere l\'inizio'); return; }
   const now = nowISO(), ed = state.editing;
-  const f = { description: $('r-desc').value.trim(), type: $('r-type').value, amount: cents / 100, accountId: $('r-acc').value, categoryId: $('r-cat').value || null, dayOfMonth: day, startMonth: start, endMonth: end };
+  const f = { description: $('r-desc').value.trim(), type: $('r-type').value, amount: cents / 100, accountId: $('r-acc').value, categoryId: $('r-cat').value || null, dayOfMonth: day, startMonth: start, endMonth: end, toConfirm: $('r-confirm').checked };
   const rec = ed ? touch({ ...ed, ...f }, now) : touch({ id: generateUUID(), ...f, active: true, createdAt: now, deleted: false, deleted_at: null }, now);
   if (!ed) {
     const n = countPendingRecurring(rec);
@@ -1197,10 +1238,11 @@ const CLEANERS = {
     const o = { id: r.id, accountId: uuidOrNull(r.accountId), categoryId: uuidOrNull(r.categoryId), type: r.type, amount: Number(r.amount), description: String(r.description || '').slice(0, 300), date: r.date, hidden: !!r.hidden, ...m, updatedAt: m.updated_at };
     if (uuidOrNull(r.transferId)) o.transferId = r.transferId;
     if (uuidOrNull(r.recurringId)) o.recurringId = r.recurringId;
+    if (r.toConfirm) o.toConfirm = true;
     return o;
   },
   recurring: (r) => (UUID_RE.test(r.id) && ['income', 'expense'].includes(r.type) && /^\d{4}-\d{2}$/.test(r.startMonth || '') && Number.isFinite(Number(r.amount))
-    ? { id: r.id, description: String(r.description || '').slice(0, 300), accountId: uuidOrNull(r.accountId), categoryId: uuidOrNull(r.categoryId), type: r.type, amount: Number(r.amount), dayOfMonth: Math.min(31, Math.max(1, parseInt(r.dayOfMonth, 10) || 1)), startMonth: r.startMonth, endMonth: /^\d{4}-\d{2}$/.test(r.endMonth || '') ? r.endMonth : null, active: r.active !== false, ...cleanMeta(r) } : null)
+    ? { id: r.id, description: String(r.description || '').slice(0, 300), accountId: uuidOrNull(r.accountId), categoryId: uuidOrNull(r.categoryId), type: r.type, amount: Number(r.amount), dayOfMonth: Math.min(31, Math.max(1, parseInt(r.dayOfMonth, 10) || 1)), startMonth: r.startMonth, endMonth: /^\d{4}-\d{2}$/.test(r.endMonth || '') ? r.endMonth : null, active: r.active !== false, toConfirm: !!r.toConfirm, ...cleanMeta(r) } : null)
 };
 async function importBackup(file) {
   if (!file) return;

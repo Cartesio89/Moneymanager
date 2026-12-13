@@ -1,7 +1,7 @@
 'use strict';
 /* MoneyManager v6 — offline-first (IndexedDB) + sync Supabase con login */
 
-const APP_VERSION = '6.4.0';
+const APP_VERSION = '6.5.0';
 const SUPABASE_URL = 'https://ymvuotafffjbdvhtqkjn.supabase.co';
 // Chiave "anon": pubblica per progetto; la sicurezza dei dati è garantita da login + RLS sul DB.
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InltdnVvdGFmZmZqYmR2aHRxa2puIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjE0OTE3NjQsImV4cCI6MjA3NzA2Nzc2NH0.wtbDlmmAXbdU58SOIuYsrapYpLXUhgs56m7OYH1ajHs';
@@ -548,7 +548,8 @@ function renderNav() {
   const item = (v, icon, label) => `<button onclick="setView('${v}')" class="flex flex-col items-center py-2 text-xs ${main === v ? 'text-blue-400 font-bold' : 'text-gray-400'}"><span class="text-xl leading-none mb-0.5">${icon}</span>${label}</button>`;
   $('nav').innerHTML = `<nav class="fixed bottom-0 inset-x-0 z-30 bg-gray-800 border-t border-gray-700 grid grid-cols-4" style="padding-bottom:env(safe-area-inset-bottom)">
     ${item('home', '📊', 'Panoramica')}${item('list', '🧾', 'Movimenti')}${item('accounts', '💳', 'Conti')}${item('more', '☰', 'Altro')}</nav>
-    <button onclick="openTxModal()" aria-label="Aggiungi movimento" class="fixed right-4 z-30 w-14 h-14 rounded-full bg-blue-600 hover:bg-blue-500 text-white text-3xl shadow-lg flex items-center justify-center" style="bottom:calc(4.75rem + env(safe-area-inset-bottom))">+</button>`;
+    <button onclick="openTxModal()" aria-label="Aggiungi movimento" class="fixed right-4 z-30 w-14 h-14 rounded-full bg-blue-600 hover:bg-blue-500 text-white text-3xl shadow-lg flex items-center justify-center" style="bottom:calc(4.75rem + env(safe-area-inset-bottom))">+</button>
+    <button onclick="openVoice()" aria-label="Inserimento vocale" class="fixed z-30 w-11 h-11 rounded-full bg-gray-700 hover:bg-gray-600 text-white text-xl shadow-lg flex items-center justify-center" style="right:1.375rem;bottom:calc(8.6rem + env(safe-area-inset-bottom))">🎤</button>`;
 }
 function render() { renderHeader(); renderNav(); renderMain(); }
 function renderMain() {
